@@ -1,0 +1,12 @@
+# logins, feeds and secret addresses
+config.json
+public/
+.*-empty
+.tmp-*
+.env
+# local files
+.venv/
+__pycache__/
+.DS_Store
+.track
+.claude/

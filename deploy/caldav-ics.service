@@ -1,0 +1,15 @@
+[Unit]
+Description=Refresh the .ics feeds from CalDAV
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=caldav-ics
+ExecStart=/opt/caldav-ics/.venv/bin/python -B /opt/caldav-ics/caldav_ics.py run
+TimeoutStartSec=240
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/caldav-ics
