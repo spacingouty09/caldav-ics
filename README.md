@@ -17,16 +17,26 @@ subscribe from any app that accepts a calendar link.
 flowchart LR
   A[CalDAV server] -- "sign in, read only" --> B[caldav_ics.py<br>every 5 minutes]
   B -- writes --> C["public/*.ics"]
-  C -- any web server --> D[Calendar apps<br>that subscribe to links]
-  C -- any web server --> E[Google Apps Script<br>optional]
-  E --> F[Google Calendar]
+  C -- any web server --> D[Subscribe by link<br>no script needed]
+  C -- any web server --> E[Google Apps Script<br>optional, for faster refresh]
+  D -- "slower, can take hours" --> F[Google Calendar]
+  E -- every 5 minutes --> F
 ```
 
 There are two separate parts:
 
 1. **CalDAV to ICS** (`caldav_ics.py`). This is the whole tool for most uses.
-2. **ICS to Google Calendar** ([`examples/google-apps-script`](examples/google-apps-script/Code.gs)), optional. Google Calendar
-   can subscribe to a link by itself, but it decides when to refresh, which can take hours. The script checks every 5 minutes.
+2. **Google Apps Script** ([`examples/google-apps-script`](examples/google-apps-script/Code.gs)), optional. Its only purpose is
+   faster refresh in Google Calendar.
+
+Both routes end in Google Calendar, so pick one per feed, or you'll see every event twice:
+
+| Route | Refresh | Setup |
+|---|---|---|
+| Subscribe by link | Google decides, can take hours | In Google Calendar: **Other calendars → + → From URL** |
+| Google Apps Script | Every 5 minutes | [A short script](#optional-faster-refresh-in-google-calendar) in your Google account |
+
+Other calendar apps that accept a link can subscribe the same way.
 
 ## Quick start
 
@@ -95,7 +105,10 @@ chmod 600 deploy/.env
 docker compose -f deploy/docker-compose.yml up -d
 ```
 
-## Optional: copy a feed into Google Calendar
+## Optional: faster refresh in Google Calendar
+
+Google Calendar can subscribe to a feed by link, but it may take hours to notice a change. This script checks every 5 minutes
+instead. If that delay is fine for you, skip it.
 
 1. Create a project at [script.google.com](https://script.google.com) and paste in [`Code.gs`](examples/google-apps-script/Code.gs).
 2. In **Project Settings → Script properties**, add one property per feed. Name it `FEED_` plus a calendar name, such as
