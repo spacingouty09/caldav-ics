@@ -46,10 +46,22 @@ git clone https://github.com/spacingouty09/caldav-ics.git
 cd caldav-ics
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cp settings.example.ini settings.ini
 ```
 
-Put your CalDAV link, username and refresh interval in `settings.ini`:
+Next, set up your settings file.
+
+## Set up `settings.ini`
+
+This one file holds your CalDAV links and how often to refresh.
+
+**1. Make your own copy.** Git ignores it, so your details stay on your machine.
+
+```bash
+cp settings.example.ini settings.ini
+chmod 600 settings.ini
+```
+
+**2. Fill it in.** Open `settings.ini` in any text editor:
 
 ```ini
 [settings]
@@ -60,18 +72,60 @@ timezone = Asia/Tokyo
 [work]
 url = https://caldav.example.com
 user = me@example.com
+
+[team]
+url = https://dav.example.org
+user = me
+title = Team calendar
 ```
 
-`work` can be any name you like, and each extra account gets its own section. Then sign in and run it:
+- `refresh_minutes`: how often to read your calendars.
+- `base_url`: the web address where you'll [serve the files](#serve-the-files). You can leave it empty for now.
+- `timezone`: your [time zone name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones).
+- `[work]` and `[team]`: one section per account. Pick any name using a-z, 0-9 and `-`. It becomes part of the feed's address.
+- `url` and `user`: the CalDAV server and username. Look for "CalDAV" in your calendar service's settings.
+
+Don't put passwords here. The next step asks for them.
+
+**3. Sign in to each account**, using its section name:
 
 ```bash
 .venv/bin/python caldav_ics.py login work
+.venv/bin/python caldav_ics.py login team
+```
+
+`login` asks for the password at a hidden prompt and lets you pick calendars. Many services want an app password or a
+separate CalDAV password here, not your normal one.
+
+**4. Refresh once and get your links:**
+
+```bash
 .venv/bin/python caldav_ics.py run
 .venv/bin/python caldav_ics.py urls
 ```
 
-`login` asks for the password at a hidden prompt and lets you pick calendars. Many services want an app password or a
-separate CalDAV password here, not your normal one. Repeat `login` for each extra account.
+Then [run it on a schedule](#run-it-on-a-schedule), because `refresh_minutes` only takes effect with the timer.
+
+### Change something later
+
+| To change | Do this |
+|---|---|
+| How often it refreshes | Edit `refresh_minutes` and save. The timer picks it up within a minute. |
+| A CalDAV link or username | Edit `url` or `user`, then run `login NAME` again. |
+| A password | Run `login NAME` again. |
+| Add an account | Add a section, then run `login NAME`. |
+| Stop a feed | Delete its section, its entry in `config.json`, and its files in `public/`. |
+
+### If something is wrong
+
+| Message | Fix |
+|---|---|
+| `not signed in yet` or `the url or user changed` | Run `login NAME`. |
+| `unknown setting` | Check the spelling against the [list of settings](#all-settings). |
+| `unknown timezone` | Use a name like `Asia/Tokyo`, not `GMT+9`. |
+| `needs url and user` | Add the missing line to that section. |
+
+Your last good feeds stay in place until it's fixed.
 
 ## Feed addresses
 
@@ -83,9 +137,9 @@ separate CalDAV password here, not your normal one. Repeat `login` for each extr
 Anyone who has a private address can read that feed, so treat it like a password. To replace a leaked one, delete that account's
 `secret` line in `config.json` and run again. The old address stops working.
 
-## Settings
+## All settings
 
-You edit `settings.ini`. Changes apply by themselves, within a minute if you use the timer below.
+These go in [`settings.ini`](#set-up-settingsini).
 
 | Under `[settings]` | Default | Meaning |
 |---|---|---|
