@@ -1,9 +1,9 @@
 [Unit]
-Description=Refresh the .ics feeds every 5 minutes
+Description=Check every minute if a refresh is due (set refresh_minutes in settings.ini)
 
 [Timer]
-OnCalendar=*:0/5
-RandomizedDelaySec=20
+OnCalendar=*:0/1
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target

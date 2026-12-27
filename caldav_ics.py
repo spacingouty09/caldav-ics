@@ -1,29 +1,32 @@
 #!/usr/bin/env python3
 """Turn CalDAV calendars into plain .ics feeds. Read-only: it never changes the source calendar.
 
-  caldav_ics.py login NAME [--server HOST] [--user USER] [--public]
-                             save one account (the password is asked at a hidden prompt)
-  caldav_ics.py run          refresh every feed
+Put your CalDAV links and the refresh interval in settings.ini, then:
+
+  caldav_ics.py login NAME   sign in to one account (the password is asked at a hidden prompt)
+  caldav_ics.py run          refresh every feed now
+  caldav_ics.py run --if-due refresh only when refresh_minutes have passed (for a timer that fires every minute)
   caldav_ics.py urls         print the feed addresses
 
 Files are written to public/, which any web server can serve as it is:
   private feed (default)   public/NAME/<48 random characters>.ics
   public feed              public/NAME.ics
 """
-import argparse, base64, getpass, http.client, json, os, re, secrets, ssl, sys, tempfile
+import argparse, base64, configparser, getpass, http.client, json, os, re, secrets, ssl, sys, tempfile, time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit
 from xml.sax.saxutils import escape
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import icalendar
 import recurring_ical_events
 
 ROOT = Path(os.environ.get("CALDAV_ICS_DIR") or Path(__file__).resolve().parent)
 DEFAULTS = {
+    "refresh_minutes": 1,    # used by: run --if-due
     "base_url": "",          # where public/ is served, e.g. https://calendar.example.com
     "timezone": "UTC",       # for events that carry no time zone of their own
     "back_days": 7,          # days published before today
@@ -31,7 +34,8 @@ DEFAULTS = {
     "lookback_days": 730,    # some servers match a repeating event only by its first start
 }
 CHUNK = 365                  # some servers reject long ranges
-EMPTY_LIMIT = 12             # runs in a row that must be empty before an empty feed is believed
+EMPTY_MINUTES = 60           # how long a feed must stay empty before that is believed
+NAME = r"[a-z0-9][a-z0-9-]*"
 D, C = "{DAV:}", "{urn:ietf:params:xml:ns:caldav}"
 
 
@@ -231,6 +235,11 @@ def write(path, data, mode):
         raise
 
 
+def empty_limit(cfg):
+    """Empty runs in a row before an empty feed is believed: about an hour, and never fewer than 3."""
+    return max(3, -(-EMPTY_MINUTES // cfg["refresh_minutes"]))
+
+
 def refresh(name, acc, target, now, cfg=DEFAULTS):
     """Update one feed. Any failed read leaves the last good file alone. Returns (ok, message)."""
     empties = ROOT / f".{name}-empty"
@@ -244,9 +253,9 @@ def refresh(name, acc, target, now, cfg=DEFAULTS):
         data, n, bad = build(texts, acc.get("title") or name, now, cfg)
         if n == 0 and target.exists() and b"BEGIN:VEVENT" in target.read_bytes():
             runs = int(empties.read_text() if empties.exists() else 0) + 1
-            if runs < EMPTY_LIMIT:
+            if runs < empty_limit(cfg):
                 write(empties, str(runs).encode(), 0o600)
-                return False, f"{name}: no events returned ({runs}/{EMPTY_LIMIT}), kept the last good file"
+                return False, f"{name}: no events returned ({runs}/{empty_limit(cfg)}), kept the last good file"
         empties.unlink(missing_ok=True)
         write(target, data, 0o644)
         return True, f"{name}: {n} events" + (f", {bad} unreadable skipped" if bad else "")
@@ -257,15 +266,76 @@ def refresh(name, acc, target, now, cfg=DEFAULTS):
 
 
 # ---- settings and commands ----
-def load():
+def https(url):
+    return (url if "://" in url else "https://" + url).rstrip("/")
+
+
+def settings():
+    """Read settings.ini, which you edit. Returns (general settings, {account name: {url, user, title, public}})."""
+    ini = configparser.ConfigParser(interpolation=None)
+    try:
+        ini.read(ROOT / "settings.ini", encoding="utf-8-sig")
+        general, accounts = {}, {}
+        for key, value in (ini["settings"] if "settings" in ini else {}).items():
+            if key not in DEFAULTS:
+                raise ValueError(f"unknown setting '{key}'")
+            if isinstance(DEFAULTS[key], int):
+                if not value.isdecimal() or (key == "refresh_minutes" and int(value) < 1):
+                    raise ValueError(f"{key} must be a whole number" + (", 1 or more" if key == "refresh_minutes" else ""))
+                value = int(value)
+            general[key] = value
+        try:
+            ZoneInfo(general.get("timezone", "UTC"))
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            raise ValueError("unknown timezone, use a name like Asia/Tokyo")
+        for name in ini.sections():
+            if name == "settings":
+                continue
+            if not re.fullmatch(NAME, name):
+                raise ValueError(f"[{name}] becomes part of the address: use a-z, 0-9 and - only")
+            acc = dict(ini[name])
+            for key in acc:
+                if key not in ("url", "user", "title", "public"):
+                    raise ValueError(f"unknown setting '{key}' in [{name}]"
+                                     + (". Passwords don't go here, use: login " + name if key == "password" else ""))
+            if not acc.get("url") or not acc.get("user"):
+                raise ValueError(f"[{name}] needs url and user")
+            acc["url"] = https(acc["url"])
+            if "public" in acc:
+                acc["public"] = ini.getboolean(name, "public")
+            accounts[name] = acc
+        return general, accounts
+    except configparser.Error as e:       # its own message can span lines and repeat file contents
+        sys.exit(f"settings.ini: can't read it ({type(e).__name__}" + (f", line {e.lineno})" if hasattr(e, "lineno") else ")"))
+    except ValueError as e:
+        sys.exit(f"settings.ini: {e}")
+
+
+def saved():
+    """config.json: passwords, chosen calendars and secret addresses. Written by login."""
     path = ROOT / "config.json"
-    saved = json.loads(path.read_text()) if path.exists() else {}
-    cfg = {**DEFAULTS, "accounts": {}, **saved}
-    new = [a for a in cfg["accounts"].values() if not a.get("public") and "secret" not in a]
+    cfg = {"accounts": {}, **(json.loads(path.read_text()) if path.exists() else {})}
+    new = [a for a in cfg["accounts"].values() if "secret" not in a]
     for acc in new:
         acc["secret"] = secrets.token_hex(24)
     if new:
         save(cfg)
+    return cfg
+
+
+def load():
+    """Everything together. settings.ini wins over older values in config.json."""
+    general, wanted = settings()
+    cfg = {**DEFAULTS, **saved(), **general}
+    for name, want in wanted.items():
+        acc = cfg["accounts"].get(name)
+        if acc is None:
+            cfg["accounts"][name] = {**want, "login": "not signed in yet"}
+            continue
+        # A saved password is never sent to a new server or used for a new user: that needs a new login.
+        if (want["url"], want["user"]) != (https(acc["url"]), acc["user"]):
+            acc["login"] = "the url or user changed"
+        acc.update(want)
     return cfg
 
 
@@ -277,13 +347,27 @@ def feed_path(name, acc):
     return f"{name}.ics" if acc.get("public") else f"{name}/{acc['secret']}.ics"
 
 
-def run():
+def due(cfg, now):
+    """True once per interval, counted from midnight UTC on 1970-01-01, and right after settings.ini changes."""
+    stamp, ini, step = ROOT / ".last-run", ROOT / "settings.ini", cfg["refresh_minutes"] * 60
+    if not stamp.exists():
+        return True
+    last = stamp.stat().st_mtime
+    return int(now // step) != int(last // step) or (ini.exists() and ini.stat().st_mtime > last)
+
+
+def run(if_due=False):
     cfg, now, public = load(), datetime.now(timezone.utc), ROOT / "public"
     if not cfg["accounts"]:
-        sys.exit("No accounts yet. Start with: caldav_ics.py login NAME")
+        sys.exit("No accounts yet. Add one to settings.ini, then: caldav_ics.py login NAME")
+    if if_due and not due(cfg, time.time()):
+        return 0
+    write(ROOT / ".last-run", b"", 0o600)      # before the work, so a failing server isn't asked again every minute
 
     def one(item):
         name, acc = item
+        if "login" in acc:
+            return False, f"{name}: {acc['login']}, run: caldav_ics.py login {name}"
         target = public / feed_path(name, acc)
         target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         result = refresh(name, acc, target, now, cfg)
@@ -301,18 +385,25 @@ def run():
 def urls():
     cfg = load()
     for name, acc in cfg["accounts"].items():
+        if "secret" not in acc and not acc.get("public"):
+            print(f"{name}: {acc['login']}, run: caldav_ics.py login {name}")
+            continue
         print(f"{name}: {(cfg['base_url'] or 'public').rstrip('/')}/{feed_path(name, acc)}")
 
 
 def login(name, server=None, user=None, public=False):
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
-        sys.exit("NAME becomes part of the address: use a-z, 0-9 and - only.")
+    if not re.fullmatch(NAME, name) or name == "settings":
+        sys.exit("NAME becomes part of the address: use a-z, 0-9 and - only (and not 'settings').")
     if not sys.stdin.isatty():
         sys.exit("Needs a real terminal so the password stays hidden.")
-    cfg = load()
+    cfg, want = saved(), settings()[1].get(name)
+    if want:
+        if server or user or public:
+            sys.exit(f"[{name}] is in settings.ini: change it there and leave out --server, --user and --public.")
+        server, user, public = want["url"], want["user"], want.get("public", False)
+        print(f"Signing in to {server} as {user} (from settings.ini)")
     old = cfg["accounts"].get(name, {})
-    server = server or input("Server address: ").strip()
-    acc = {"url": server if "://" in server else "https://" + server, "user": user or input("Username: ").strip(),
+    acc = {"url": https(server or input("Server address: ").strip()), "user": user or input("Username: ").strip(),
            "hosts": [], "public": public}
     acc["password"] = getpass.getpass("Password (hidden): ").strip()
     while True:
@@ -334,8 +425,7 @@ def login(name, server=None, user=None, public=False):
         if pick and all(1 <= int(i) <= len(cals) for i in pick):
             break
     acc["calendars"] = [cals[int(i) - 1][1] for i in dict.fromkeys(pick)]
-    if not public:
-        acc["secret"] = old.get("secret") or secrets.token_hex(24)
+    acc["secret"] = old.get("secret") or secrets.token_hex(24)
     if old.get("title"):
         acc["title"] = old["title"]
     cfg["accounts"][name] = acc
@@ -352,11 +442,14 @@ def main():
     one.add_argument("--server")
     one.add_argument("--user")
     one.add_argument("--public", action="store_true", help="publish at NAME.ics, without a secret address")
-    sub.add_parser("run", help="refresh every feed")
+    sub.add_parser("run", help="refresh every feed").add_argument(
+        "--if-due", action="store_true", help="only when refresh_minutes from settings.ini have passed")
     sub.add_parser("urls", help="print the feed addresses")
     a = p.parse_args()
     try:
-        return login(a.name, a.server, a.user, a.public) if a.cmd == "login" else {"run": run, "urls": urls}[a.cmd]()
+        if a.cmd == "login":
+            return login(a.name, a.server, a.user, a.public)
+        return run(a.if_due) if a.cmd == "run" else urls()
     except (KeyboardInterrupt, EOFError):
         sys.exit("\nStopped.")
 

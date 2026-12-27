@@ -1,5 +1,7 @@
 # logins, feeds and secret addresses
 config.json
+settings.ini
+.last-run
 public/
 .*-empty
 .tmp-*

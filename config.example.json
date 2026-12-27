@@ -1,8 +1,0 @@
-{
-  "base_url": "https://calendar.example.com",
-  "timezone": "UTC",
-  "back_days": 7,
-  "ahead_days": 60,
-  "lookback_days": 730,
-  "accounts": {}
-}

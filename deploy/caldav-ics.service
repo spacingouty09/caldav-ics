@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 User=caldav-ics
-ExecStart=/opt/caldav-ics/.venv/bin/python -B /opt/caldav-ics/caldav_ics.py run
+ExecStart=/opt/caldav-ics/.venv/bin/python -B /opt/caldav-ics/caldav_ics.py run --if-due
 TimeoutStartSec=240
 NoNewPrivileges=true
 PrivateTmp=true

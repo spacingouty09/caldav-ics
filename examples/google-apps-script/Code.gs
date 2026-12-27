@@ -3,20 +3,22 @@
  *
  * Project Settings > Script properties, one per feed:
  *   FEED_<calendar name>   the feed's address      e.g. FEED_Work
- * Then run setup() once.
+ *   EVERY_MINUTES          optional: 1, 5, 10, 15 or 30 (default 5)
+ * Then run setup() once, and again after changing EVERY_MINUTES.
  *
  * Each feed gets its own new calendar. The script only changes events it made there.
  * It expects feeds from caldav-ics (times in UTC, repeats already expanded).
  */
-const EVERY_MINUTES = 5;      // 1, 5, 10, 15 or 30
 const DAY = 24 * 60 * 60 * 1000;
 
 function setup() {
+  const minutes = Number(PropertiesService.getScriptProperties().getProperty('EVERY_MINUTES') || 5);
+  if (![1, 5, 10, 15, 30].includes(minutes)) throw new Error('EVERY_MINUTES must be 1, 5, 10, 15 or 30.');
   ScriptApp.getProjectTriggers()
     .filter(t => t.getHandlerFunction() === 'sync')
     .forEach(t => ScriptApp.deleteTrigger(t));
   sync();
-  ScriptApp.newTrigger('sync').timeBased().everyMinutes(EVERY_MINUTES).create();
+  ScriptApp.newTrigger('sync').timeBased().everyMinutes(minutes).create();
 }
 
 function sync() {

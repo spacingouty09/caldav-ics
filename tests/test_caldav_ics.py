@@ -1,4 +1,4 @@
-import contextlib, io, json, re, shutil, stat, sys, tempfile, unittest
+import contextlib, io, json, os, re, shutil, stat, sys, tempfile, unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -140,7 +140,7 @@ class Server(unittest.TestCase):
             self.assertEqual(self.file.read_bytes(), good)
             self.assertFalse([u for _, u in self.calls if "other" in u])     # login never sent elsewhere
         self.mode = "empty"
-        for _ in range(app.EMPTY_LIMIT - 1):
+        for _ in range(app.empty_limit(app.DEFAULTS) - 1):
             self.assertFalse(self.refresh()[0])
             self.assertEqual(self.file.read_bytes(), good)
         self.assertTrue(self.refresh()[0])
@@ -182,6 +182,82 @@ class Server(unittest.TestCase):
         _, after = run()
         self.assertEqual(len(after), 2)
         self.assertFalse(set(files) & set(after))            # the old addresses stop working
+
+    def ini(self, text):
+        (self.dir / "settings.ini").write_text(text)
+
+    def run_quietly(self, *a):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = app.run(*a)
+        return code, out.getvalue()
+
+    def test_settings_file(self):
+        path = self.dir / "config.json"
+        path.write_text(json.dumps({"timezone": "UTC", "accounts": {"work": self.acc}}))
+        self.ini("[settings]\nrefresh_minutes = 1\ntimezone = Asia/Tokyo\n"
+                 "[work]\nurl = dav.example.com/\nuser = u\ntitle = 100% Work\n[new]\nurl = x.example\nuser = n\n")
+        cfg = app.load()
+        self.assertEqual((cfg["refresh_minutes"], cfg["timezone"], app.empty_limit(cfg)), (1, "Asia/Tokyo", 60))
+        code, out = self.run_quietly()
+        self.assertEqual(code, 1)
+        self.assertIn("new: not signed in yet", out)
+        self.assertRegex(out, r"work: \d+ events")
+        self.assertIn(b"100% Work", next((self.dir / "public/work").glob("*.ics")).read_bytes())
+        self.assertEqual(json.loads(path.read_text())["timezone"], "UTC")       # settings aren't copied into config.json
+
+        self.calls.clear()                                   # new server: the saved password stays home
+        self.ini("[work]\nurl = https://new.example\nuser = u\n")
+        code, out = self.run_quietly()
+        self.assertIn("url or user changed", out)
+        self.assertEqual((code, self.calls), (1, []))
+        self.assertTrue(list((self.dir / "public/work").glob("*.ics")))
+
+    def test_login_uses_settings(self):
+        self.ini("[work]\nurl = dav.example.com\nuser = u\n")
+        with mock.patch.object(app, "discover", lambda acc: [("Cal", acc["url"] + "/cal/")]), \
+                mock.patch.object(app.getpass, "getpass", lambda _: "p"), mock.patch("builtins.input", lambda _: ""), \
+                mock.patch.object(app.sys, "stdin", mock.Mock(isatty=lambda: True)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            app.login("work")
+            with self.assertRaises(SystemExit):
+                app.login("work", server="other.example")
+        self.assertEqual(self.run_quietly()[0], 0)
+
+    def test_settings_mistakes_are_explained(self):
+        for text, word in (("[settings]\nrefresh_minutes = 0", "refresh_minutes"), ("[settings]\nrefresh = 5", "'refresh'"),
+                           ("[settings]\ntimezone = Mars", "timezone"), ("[work]\nurl = x", "needs url and user"),
+                           ("[work]\nurl = x\nuser = u\npassword = hunter2", "login work"),
+                           ("[../x]\nurl = x\nuser = u", "a-z"), ("hunter2", "line 1")):
+            self.ini(text)
+            with self.assertRaises(SystemExit) as e:
+                app.load()
+            self.assertIn(word, str(e.exception))
+            self.assertNotIn("hunter2", str(e.exception))
+
+    def test_example_settings_are_valid(self):
+        shutil.copy(Path(app.__file__).parent / "settings.example.ini", self.dir / "settings.ini")
+        self.assertEqual(list(app.load()["accounts"]), ["work"])
+
+    def test_due(self):
+        cfg, stamp, t = {"refresh_minutes": 5}, self.dir / ".last-run", 1_800_000_000      # t is on a 5-minute mark
+        self.assertTrue(app.due(cfg, t))
+        stamp.touch()
+        os.utime(stamp, (t + 1, t + 1))
+        self.assertEqual([app.due(cfg, t + 60 * m) for m in range(1, 7)], [False] * 4 + [True] * 2)
+        self.assertTrue(app.due({"refresh_minutes": 1}, t + 60))
+        self.ini("")                                         # edited after the last run
+        os.utime(self.dir / "settings.ini", (t + 30, t + 30))
+        self.assertTrue(app.due(cfg, t + 60))
+
+    def test_run_if_due_skips(self):
+        (self.dir / "config.json").write_text(json.dumps({"accounts": {"work": self.acc}}))
+        self.assertIn("events", self.run_quietly(True)[1])
+        self.calls.clear()
+        with mock.patch.object(app, "due", lambda *a: False):
+            self.assertEqual(self.run_quietly(True), (0, ""))
+        self.assertEqual(self.calls, [])
+        self.assertIn("events", self.run_quietly()[1])       # a plain run always refreshes
 
 
 if __name__ == "__main__":

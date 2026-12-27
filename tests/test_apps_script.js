@@ -37,7 +37,7 @@ const ctx = vm.createContext({
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
   ScriptApp: {
     getProjectTriggers: () => [...triggers], deleteTrigger: t => triggers.splice(triggers.indexOf(t), 1),
-    newTrigger: f => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => triggers.push({ getHandlerFunction: () => f }) }) }) }),
+    newTrigger: f => ({ timeBased: () => ({ everyMinutes: n => ({ create: () => triggers.push({ n, getHandlerFunction: () => f }) }) }) }),
   },
   Utilities: {
     DigestAlgorithm: { MD5: 'md5' }, Charset: { UTF_8: 'utf8' },
@@ -53,7 +53,13 @@ const a = event('a', soon(1), 'Plan\\, review 会议'), b = event('b', soon(2), 
 const day = 'BEGIN:VEVENT\r\nUID:d\r\nDTSTART;VALUE=DATE:20990101\r\nDTEND;VALUE=DATE:20990103\r\nSUMMARY:Trip\r\nEND:VEVENT\r\n';
 web.text = feed(a, b, day);
 ctx.setup(); ctx.setup();
-assert.strictEqual(triggers.length, 1);
+assert.deepStrictEqual(triggers.map(t => t.n), [5]);
+props.EVERY_MINUTES = '7';
+assert.throws(() => ctx.setup(), /EVERY_MINUTES/);
+assert.deepStrictEqual(triggers.map(t => t.n), [5]);     // a bad value leaves the working trigger alone
+props.EVERY_MINUTES = '1';
+ctx.setup();
+assert.deepStrictEqual(triggers.map(t => t.n), [1]);
 const cal = calendars[props.CALENDAR_Work];
 assert.notStrictEqual(cal, mine);
 assert.deepStrictEqual(cal.events.map(e => e.title), ['Plan, review 会议', 'Long title', 'Trip']);

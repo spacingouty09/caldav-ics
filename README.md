@@ -15,11 +15,11 @@ subscribe from any app that accepts a calendar link.
 
 ```mermaid
 flowchart LR
-  A[CalDAV server] -- "sign in, read only" --> B[caldav_ics.py<br>every 5 minutes]
+  A[CalDAV server] -- "sign in, read only" --> B[caldav_ics.py<br>every minute, or as you set]
   B -- writes --> C["public/*.ics"]
   C -- "subscribe by link<br>can take hours to refresh" --> F["Google Calendar<br><small>by link, also other apps that<br>support .ics but not CalDAV</small>"]
   C --> E[Google Apps Script<br>optional, for faster refresh]
-  E -- every 5 minutes --> F
+  E -- every 5 minutes, or as you set --> F
 ```
 
 There are two separate parts:
@@ -33,7 +33,7 @@ Both routes end in Google Calendar, so pick one per feed, or you'll see every ev
 | Route | Refresh | Setup |
 |---|---|---|
 | Subscribe by link | Google decides, can take hours | In Google Calendar: **Other calendars → + → From URL** |
-| Google Apps Script | Every 5 minutes | [A short script](#optional-faster-refresh-in-google-calendar) in your Google account |
+| Google Apps Script | Every 5 minutes, or as you set | [A short script](#optional-faster-refresh-in-google-calendar) in your Google account |
 
 Other calendar apps that support `.ics` links but not CalDAV can subscribe by link too. The script is only for Google Calendar.
 
@@ -46,44 +46,68 @@ git clone https://github.com/spacingouty09/caldav-ics.git
 cd caldav-ics
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cp config.example.json config.json && chmod 600 config.json
+cp settings.example.ini settings.ini
 ```
 
-Set `base_url` and `timezone` in `config.json`, then add an account. `work` can be any name you like:
+Put your CalDAV link, username and refresh interval in `settings.ini`:
+
+```ini
+[settings]
+refresh_minutes = 1
+base_url = https://calendar.example.com
+timezone = Asia/Tokyo
+
+[work]
+url = https://caldav.example.com
+user = me@example.com
+```
+
+`work` can be any name you like, and each extra account gets its own section. Then sign in and run it:
 
 ```bash
-.venv/bin/python caldav_ics.py login work --server caldav.example.com --user me@example.com
+.venv/bin/python caldav_ics.py login work
 .venv/bin/python caldav_ics.py run
 .venv/bin/python caldav_ics.py urls
 ```
 
 `login` asks for the password at a hidden prompt and lets you pick calendars. Many services want an app password or a
-separate CalDAV password here, not your normal one. Repeat `login` with another name for each extra account.
+separate CalDAV password here, not your normal one. Repeat `login` for each extra account.
 
 ## Feed addresses
 
 | Kind | Address | How |
 |---|---|---|
-| Private (default) | `<base_url>/work/<48 random characters>.ics` | `login work` |
-| Public | `<base_url>/work.ics` | `login work --public` |
+| Private (default) | `<base_url>/work/<48 random characters>.ics` | Nothing to set |
+| Public | `<base_url>/work.ics` | `public = yes` under `[work]` |
 
 Anyone who has a private address can read that feed, so treat it like a password. To replace a leaked one, delete that account's
 `secret` line in `config.json` and run again. The old address stops working.
 
 ## Settings
 
-| `config.json` | Default | Meaning |
+You edit `settings.ini`. Changes apply by themselves, within a minute if you use the timer below.
+
+| Under `[settings]` | Default | Meaning |
 |---|---|---|
+| `refresh_minutes` | 1 | How often the timer refreshes the feeds. Raise it if your CalDAV server limits requests. |
 | `base_url` | empty | Where `public/` is served. Only used by `urls`. |
 | `timezone` | `UTC` | Used for events that carry no time zone |
 | `back_days`, `ahead_days` | 7, 60 | The days published, around today |
 | `lookback_days` | 730 | How far back to look for repeating events. Some servers only match a series by its first start, so raise this if an old series is missing. |
 
-An account can also have a `title`, which is the calendar name that apps show.
+| Under each account | Meaning |
+|---|---|
+| `url`, `user` | The CalDAV link and username. After changing either one, run `login NAME` again. Until then that feed keeps its last good file, so your saved password is never sent to a new server by surprise. |
+| `title` | Optional. The calendar name that apps show. |
+| `public` | Optional. `yes` publishes without a secret address. |
+
+Passwords, the calendars you picked and the secret addresses are in `config.json`, which `login` writes for you. Setups from before
+`settings.ini` existed keep working without it.
 
 ## Run it on a schedule
 
-[`deploy/`](deploy) has a systemd service and timer for every 5 minutes. They expect the project in `/opt/caldav-ics`, owned by
+[`deploy/`](deploy) has a systemd service and timer. The timer checks every minute and refreshes only when `refresh_minutes`
+have passed, so you change the interval in `settings.ini` and never touch systemd. They expect the project in `/opt/caldav-ics`, owned by
 a user called `caldav-ics`. Change both if yours differ.
 
 ```bash
@@ -107,12 +131,14 @@ docker compose -f deploy/docker-compose.yml up -d
 ## Optional: faster refresh in Google Calendar
 
 Google Calendar can subscribe to a feed by link, but it may take hours to notice a change. This script checks every 5 minutes
-instead. If that delay is fine for you, skip it.
+instead, or at the interval you set. If that delay is fine for you, skip it.
 
 1. Create a project at [script.google.com](https://script.google.com) and paste in [`Code.gs`](examples/google-apps-script/Code.gs).
 2. In **Project Settings → Script properties**, add one property per feed. Name it `FEED_` plus a calendar name, such as
    `FEED_Work`, and use the feed address as its value.
-3. Run `setup` once and allow access.
+3. Optional: add a property `EVERY_MINUTES` with 1, 5, 10, 15 or 30. Free Google accounts allow
+   [90 minutes of trigger time a day](https://developers.google.com/apps-script/guides/services/quotas), so 1 is a tight fit.
+4. Run `setup` once and allow access. Run it again after changing `EVERY_MINUTES`.
 
 Each feed gets its own new calendar. The script changes only events it made itself, and finds its calendar by a saved id, so
 your other calendars aren't touched. Upcoming events that leave the feed are removed. Finished events stay as history.
@@ -126,12 +152,12 @@ To stop it, delete the `sync` trigger, then delete the calendars it made if you 
 - `config.json` holds your CalDAV passwords in plain text, readable only by the user who runs the tool. Use an app password
   that you can cancel.
 - The login goes only to the server you named, over HTTPS. If that server points to another host, `login` asks you first.
-- `config.json`, `public/` and `.env` are in `.gitignore`. Keep them out of git.
+- `settings.ini`, `config.json`, `public/` and `.env` are in `.gitignore`. Keep them out of git.
 - Check that you're allowed to copy a work calendar elsewhere before you do it.
 
 ## Good to know
 
-- If a feed that had events suddenly comes back empty, the old file is kept until 12 runs in a row agree (an hour at 5 minutes).
+- If a feed that had events suddenly comes back empty, the old file is kept until it has stayed empty for about an hour.
 - Tasks and reminders aren't published, only events.
 - Edits never travel back to the CalDAV server.
 
