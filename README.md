@@ -17,9 +17,8 @@ subscribe from any app that accepts a calendar link.
 flowchart LR
   A[CalDAV server] -- "sign in, read only" --> B[caldav_ics.py<br>every 5 minutes]
   B -- writes --> C["public/*.ics"]
-  C -- any web server --> D[Subscribe by link<br>no script needed]
-  C -- any web server --> E[Google Apps Script<br>optional, for faster refresh]
-  D -- "slower, can take hours" --> F[Google Calendar]
+  C -- "subscribe by link<br>can take hours to refresh" --> F["Google Calendar<br><small>by link, also other apps that<br>support .ics but not CalDAV</small>"]
+  C --> E[Google Apps Script<br>optional, for faster refresh]
   E -- every 5 minutes --> F
 ```
 
@@ -36,7 +35,7 @@ Both routes end in Google Calendar, so pick one per feed, or you'll see every ev
 | Subscribe by link | Google decides, can take hours | In Google Calendar: **Other calendars → + → From URL** |
 | Google Apps Script | Every 5 minutes | [A short script](#optional-faster-refresh-in-google-calendar) in your Google account |
 
-Other calendar apps that accept a link can subscribe the same way.
+Other calendar apps that support `.ics` links but not CalDAV can subscribe by link too. The script is only for Google Calendar.
 
 ## Quick start
 
